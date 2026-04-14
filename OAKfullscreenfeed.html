@@ -5,6 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Vertical Smart Mirror Feed</title>
     <style>
+        :root {
+            --ui-transition: 260ms cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
         body {
             margin: 0;
             padding: 0;
@@ -17,42 +21,159 @@
             font-family: sans-serif;
         }
 
-        /* Forces the video to cover the entire vertical screen without black bars */
-        video {
+        .stage {
+            position: relative;
             width: 100vw;
             height: 100vh;
+            overflow: hidden;
+        }
+
+        /* Forces the video to cover the entire vertical screen without black bars */
+        video {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
             object-fit: cover; 
             background-color: #000;
+            transform: scaleX(-1);
+            transition: transform var(--ui-transition);
         }
 
-        /* Button styling - floats above the video */
-        #fullscreenBtn {
+        .overlay-layer {
             position: absolute;
-            bottom: 40px;
-            padding: 15px 30px;
-            font-size: 18px;
-            background-color: rgba(255, 255, 255, 0.2);
-            color: white;
-            border: 2px solid white;
-            border-radius: 8px;
-            cursor: pointer;
-            backdrop-filter: blur(4px);
-            z-index: 10;
+            inset: 0;
+            z-index: 4;
+            touch-action: pan-y pan-x;
+            user-select: none;
         }
 
-        /* Hides the button once you are actually in full screen */
-        video:fullscreen + #fullscreenBtn { display: none; }
-        video:-webkit-full-screen + #fullscreenBtn { display: none; }
+        .overlay-image {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            opacity: 0;
+            transition: opacity 220ms ease;
+            pointer-events: none;
+        }
+
+        .overlay-image.active {
+            opacity: 1;
+        }
+
+        .overlay-label {
+            position: absolute;
+            left: 18px;
+            top: 18px;
+            z-index: 8;
+            color: rgba(255, 255, 255, 0.85);
+            font-size: 13px;
+            letter-spacing: 0.3px;
+            background: rgba(0, 0, 0, 0.36);
+            padding: 8px 10px;
+            border-radius: 8px;
+            backdrop-filter: blur(6px);
+            pointer-events: none;
+        }
+
+        .orb-btn {
+            position: absolute;
+            right: 20px;
+            bottom: 20px;
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+            border: 1px solid rgba(255, 255, 255, 0.26);
+            background: #050505;
+            box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+            cursor: pointer;
+            z-index: 20;
+        }
+
+        .controls-panel {
+            position: absolute;
+            right: 18px;
+            bottom: 74px;
+            z-index: 19;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            opacity: 0;
+            transform: translateY(12px) scale(0.98);
+            transition:
+                opacity var(--ui-transition),
+                transform var(--ui-transition);
+            pointer-events: none;
+            padding: 10px;
+            border-radius: 12px;
+            background: rgba(0, 0, 0, 0.5);
+            backdrop-filter: blur(8px);
+        }
+
+        .controls-panel.open {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+            pointer-events: auto;
+        }
+
+        .control-btn {
+            min-width: 150px;
+            border: 1px solid rgba(255, 255, 255, 0.25);
+            background: rgba(255, 255, 255, 0.08);
+            color: #fff;
+            border-radius: 8px;
+            padding: 10px 12px;
+            font-size: 14px;
+            cursor: pointer;
+            text-align: left;
+        }
+
+        .fps-pill {
+            color: #fff;
+            font-size: 13px;
+            padding: 8px 10px;
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.25);
+            background: rgba(255, 255, 255, 0.07);
+        }
     </style>
 </head>
 <body>
+    <div class="stage">
+        <video id="cameraFeed" autoplay playsinline></video>
+        <div id="overlayLayer" class="overlay-layer"></div>
+        <div id="overlayLabel" class="overlay-label">No overlays found</div>
 
-    <video id="cameraFeed" autoplay playsinline></video>
-    <button id="fullscreenBtn">Start Full Screen</button>
+        <div id="controlsPanel" class="controls-panel" aria-hidden="true">
+            <div id="fpsCounter" class="fps-pill">FPS: --</div>
+            <button id="flipBtn" class="control-btn">Flip Camera: Mirrored</button>
+            <button id="reloadBtn" class="control-btn">Reload Overlays</button>
+        </div>
+        <button id="orbBtn" class="orb-btn" aria-label="Open Controls"></button>
+    </div>
 
     <script>
         const video = document.getElementById('cameraFeed');
-        const btn = document.getElementById('fullscreenBtn');
+        const overlayLayer = document.getElementById('overlayLayer');
+        const overlayLabel = document.getElementById('overlayLabel');
+        const controlsPanel = document.getElementById('controlsPanel');
+        const orbBtn = document.getElementById('orbBtn');
+        const fpsCounter = document.getElementById('fpsCounter');
+        const flipBtn = document.getElementById('flipBtn');
+        const reloadBtn = document.getElementById('reloadBtn');
+
+        let mirrored = true;
+        let overlayList = [];
+        let overlayIndex = 0;
+        let overlayImages = [];
+        let touchStartX = 0;
+        let touchStartY = 0;
+        let touchActive = false;
+        let pointerStartX = 0;
+        let pointerStartY = 0;
+        let pointerActive = false;
 
         // 1. Request Camera Access
         navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } })
@@ -64,14 +185,151 @@
                 alert("Could not access the camera. Check browser permissions.");
             });
 
-        // 2. Handle Full Screen click
-        btn.addEventListener('click', () => {
-            if (video.requestFullscreen) {
-                video.requestFullscreen();
-            } else if (video.webkitRequestFullscreen) {
-                video.webkitRequestFullscreen();
+        function updateMirrorState() {
+            video.style.transform = mirrored ? 'scaleX(-1)' : 'scaleX(1)';
+            flipBtn.textContent = `Flip Camera: ${mirrored ? 'Mirrored' : 'Normal'}`;
+        }
+
+        function renderOverlays() {
+            overlayLayer.innerHTML = '';
+            overlayImages = [];
+
+            if (!overlayList.length) {
+                overlayLabel.textContent = 'No overlays found in overlays/';
+                return;
             }
+
+            overlayList.forEach((src, idx) => {
+                const img = document.createElement('img');
+                img.className = 'overlay-image';
+                img.src = src;
+                img.alt = `Overlay ${idx + 1}`;
+                img.draggable = false;
+                overlayLayer.appendChild(img);
+                overlayImages.push(img);
+            });
+
+            showOverlay(overlayIndex);
+        }
+
+        function showOverlay(index) {
+            if (!overlayImages.length) {
+                return;
+            }
+
+            overlayIndex = (index + overlayImages.length) % overlayImages.length;
+            overlayImages.forEach((img, idx) => {
+                img.classList.toggle('active', idx === overlayIndex);
+            });
+            overlayLabel.textContent = `Overlay ${overlayIndex + 1}/${overlayImages.length}`;
+        }
+
+        function loadOverlaysSequential(index = 1) {
+            const src = `./overlays/${index}.png`;
+            const probe = new Image();
+
+            probe.onload = () => {
+                overlayList.push(src);
+                loadOverlaysSequential(index + 1);
+            };
+
+            probe.onerror = () => {
+                overlayIndex = 0;
+                renderOverlays();
+                if (!overlayList.length) {
+                    console.warn('No sequential overlays found (expected overlays/1.png, 2.png, ...).');
+                }
+            };
+
+            probe.src = src;
+        }
+
+        function loadOverlays() {
+            overlayList = [];
+            overlayIndex = 0;
+            loadOverlaysSequential(1);
+        }
+
+        // Ignore tap interaction while allowing swipe gestures.
+        overlayLayer.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
         });
+
+        function handleSwipeDelta(dx, dy) {
+            const swipeThreshold = 40;
+            if (Math.abs(dx) > swipeThreshold && Math.abs(dx) > Math.abs(dy)) {
+                if (dx < 0) {
+                    showOverlay(overlayIndex + 1);
+                } else {
+                    showOverlay(overlayIndex - 1);
+                }
+            }
+        }
+
+        overlayLayer.addEventListener('touchstart', (e) => {
+            if (!e.touches.length) return;
+            const t = e.touches[0];
+            touchStartX = t.clientX;
+            touchStartY = t.clientY;
+            touchActive = true;
+        }, { passive: true });
+
+        overlayLayer.addEventListener('touchend', (e) => {
+            if (!touchActive || !e.changedTouches.length) return;
+            const t = e.changedTouches[0];
+            const dx = t.clientX - touchStartX;
+            const dy = t.clientY - touchStartY;
+            touchActive = false;
+            handleSwipeDelta(dx, dy);
+        }, { passive: true });
+
+        // Windows touch displays commonly route gestures via Pointer Events.
+        overlayLayer.addEventListener('pointerdown', (e) => {
+            if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+            pointerStartX = e.clientX;
+            pointerStartY = e.clientY;
+            pointerActive = true;
+        });
+
+        overlayLayer.addEventListener('pointerup', (e) => {
+            if (!pointerActive) return;
+            pointerActive = false;
+            const dx = e.clientX - pointerStartX;
+            const dy = e.clientY - pointerStartY;
+            handleSwipeDelta(dx, dy);
+        });
+
+        orbBtn.addEventListener('click', () => {
+            const nowOpen = !controlsPanel.classList.contains('open');
+            controlsPanel.classList.toggle('open', nowOpen);
+            controlsPanel.setAttribute('aria-hidden', String(!nowOpen));
+        });
+
+        flipBtn.addEventListener('click', () => {
+            mirrored = !mirrored;
+            updateMirrorState();
+        });
+
+        reloadBtn.addEventListener('click', loadOverlays);
+
+        // Lightweight FPS counter for quick runtime visibility.
+        let frames = 0;
+        let lastFpsUpdate = performance.now();
+        function tick(now) {
+            frames += 1;
+            if (now - lastFpsUpdate >= 1000) {
+                const fps = Math.round((frames * 1000) / (now - lastFpsUpdate));
+                fpsCounter.textContent = `FPS: ${fps}`;
+                frames = 0;
+                lastFpsUpdate = now;
+            }
+            requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+
+        updateMirrorState();
+        loadOverlays();
     </script>
 </body>
 </html>
